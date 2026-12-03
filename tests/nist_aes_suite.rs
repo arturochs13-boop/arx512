@@ -57,44 +57,47 @@ fn test_aesavs_kat_low_and_high_density_vectors() {
 
 #[test]
 fn test_aesavs_monte_carlo_100k_chained_blocks() {
-    // Mirrors NIST AESAVS Monte Carlo Test (ECB chaining: 100 outer x 1,000 inner = 100,000)
-    let mut key = [0x13u8; KEY_SIZE];
-    let mut pt = [0x27u8; BLOCK_SIZE];
-    let initial_pt = pt;
+    // Mirrors NIST AESAVS Monte Carlo Test across ALL 3 profiles:
+    // 100 outer x 1,000 inner = 100,000 chained encryptions & decryptions per profile.
+    for &profile in &[Profile::Fast, Profile::Balanced, Profile::Paranoid] {
+        let mut key = [0x13u8; KEY_SIZE];
+        let mut pt = [0x27u8; BLOCK_SIZE];
+        let initial_pt = pt;
 
-    let mut checkpoints_ct = Vec::with_capacity(100);
-    let mut checkpoints_key = Vec::with_capacity(100);
+        let mut checkpoints_ct = Vec::with_capacity(100);
+        let mut checkpoints_key = Vec::with_capacity(100);
 
-    for _outer in 0..100 {
-        checkpoints_key.push(key);
-        let cipher = Arx512::new(&key, Profile::Balanced);
-        let mut block = pt;
-        for _inner in 0..1_000 {
-            block = cipher.encrypt_block(&block);
+        for _outer in 0..100 {
+            checkpoints_key.push(key);
+            let cipher = Arx512::new(&key, profile);
+            let mut block = pt;
+            for _inner in 0..1_000 {
+                block = cipher.encrypt_block(&block);
+            }
+            checkpoints_ct.push(block);
+
+            // Update key and next plaintext from last ciphertext (ECB-MCT style)
+            for i in 0..KEY_SIZE {
+                key[i] ^= block[i];
+            }
+            pt = block;
         }
-        checkpoints_ct.push(block);
 
-        // Update key and next plaintext from last ciphertext (ECB-MCT style)
-        for i in 0..KEY_SIZE {
-            key[i] ^= block[i];
+        // Verify all 100 outer checkpoints decrypt cleanly back to the previous plaintext
+        let mut expected_pt = initial_pt;
+        for outer in 0..100 {
+            let cipher = Arx512::new(&checkpoints_key[outer], profile);
+            let mut block = checkpoints_ct[outer];
+            for _inner in 0..1_000 {
+                block = cipher.decrypt_block(&block);
+            }
+            assert_eq!(
+                block, expected_pt,
+                "Monte Carlo Test failed on {:?} at outer iteration {}",
+                profile, outer
+            );
+            expected_pt = checkpoints_ct[outer];
         }
-        pt = block;
-    }
-
-    // Verify all 100 outer checkpoints decrypt cleanly back to the previous plaintext
-    let mut expected_pt = initial_pt;
-    for outer in 0..100 {
-        let cipher = Arx512::new(&checkpoints_key[outer], Profile::Balanced);
-        let mut block = checkpoints_ct[outer];
-        for _inner in 0..1_000 {
-            block = cipher.decrypt_block(&block);
-        }
-        assert_eq!(
-            block, expected_pt,
-            "Monte Carlo Test failed at outer iteration {}",
-            outer
-        );
-        expected_pt = checkpoints_ct[outer];
     }
 }
 

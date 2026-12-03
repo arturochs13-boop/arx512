@@ -486,4 +486,43 @@ impl Arx512 {
         ct_zeroize_u64(&mut s3);
         out
     }
+
+    /// Decrypts 4 independent 512-bit blocks in parallel in constant time.
+    pub fn decrypt_blocks_4(&self, blocks: &[[u8; BLOCK_SIZE]; 4]) -> [[u8; BLOCK_SIZE]; 4] {
+        let mut s0 = bytes_to_words(&blocks[0]);
+        let mut s1 = bytes_to_words(&blocks[1]);
+        let mut s2 = bytes_to_words(&blocks[2]);
+        let mut s3 = bytes_to_words(&blocks[3]);
+
+        let rk_last = &self.round_keys[self.rounds];
+        sub_round_key(&mut s0, rk_last);
+        sub_round_key(&mut s1, rk_last);
+        sub_round_key(&mut s2, rk_last);
+        sub_round_key(&mut s3, rk_last);
+
+        for r in (0..self.rounds).rev() {
+            mix_layer_inv(&mut s0, r);
+            mix_layer_inv(&mut s1, r);
+            mix_layer_inv(&mut s2, r);
+            mix_layer_inv(&mut s3, r);
+
+            let rk = &self.round_keys[r];
+            sub_round_key(&mut s0, rk);
+            sub_round_key(&mut s1, rk);
+            sub_round_key(&mut s2, rk);
+            sub_round_key(&mut s3, rk);
+        }
+
+        let out = [
+            words_to_bytes(&s0),
+            words_to_bytes(&s1),
+            words_to_bytes(&s2),
+            words_to_bytes(&s3),
+        ];
+        ct_zeroize_u64(&mut s0);
+        ct_zeroize_u64(&mut s1);
+        ct_zeroize_u64(&mut s2);
+        ct_zeroize_u64(&mut s3);
+        out
+    }
 }

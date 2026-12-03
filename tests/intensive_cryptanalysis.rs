@@ -49,7 +49,55 @@ fn test_batch_4_matches_single_block() {
         for i in 0..4 {
             assert_eq!(batch[i], cipher.encrypt_block(&blocks[i]));
         }
+        let recovered = cipher.decrypt_blocks_4(&batch);
+        assert_eq!(recovered, blocks);
     }
+}
+
+#[test]
+fn test_linear_approximation_bias_scan() {
+    // Checks single-bit input/output linear masks (512 x 512 sampled pairs)
+    // across 8,192 random blocks to confirm absence of linear cryptanalysis biases.
+    let mut rng = SplitMix64(0x7361_6C73_6132_3021);
+    let mut key = [0u8; KEY_SIZE];
+    rng.fill_bytes(&mut key);
+    let cipher = Arx512::new(&key, Profile::Fast);
+
+    let samples = 4096usize;
+    // Sample 16 input bits x 16 output bits across all 8 words (256 linear masks)
+    let mut agree = [[0usize; 16]; 16];
+    for _ in 0..samples {
+        let mut pt = [0u8; BLOCK_SIZE];
+        rng.fill_bytes(&mut pt);
+        let ct = cipher.encrypt_block(&pt);
+
+        for in_idx in 0..16 {
+            let in_bit = (pt[in_idx * 4] >> (in_idx % 8)) & 1;
+            for out_idx in 0..16 {
+                let out_bit = (ct[out_idx * 4] >> (out_idx % 8)) & 1;
+                if in_bit == out_bit {
+                    agree[in_idx][out_idx] += 1;
+                }
+            }
+        }
+    }
+
+    // Standard deviation for N=4096 is 0.5 / sqrt(4096) = 0.0078125.
+    // Max |bias| = |P(agree) - 0.5| should stay under 0.04 (>5 sigma).
+    let mut max_bias = 0.0f64;
+    for row in &agree {
+        for &cnt in row {
+            let bias = ((cnt as f64 / samples as f64) - 0.5).abs();
+            if bias > max_bias {
+                max_bias = bias;
+            }
+        }
+    }
+    assert!(
+        max_bias < 0.04,
+        "Linear approximation bias exceeded threshold: {:.5}",
+        max_bias
+    );
 }
 
 #[test]

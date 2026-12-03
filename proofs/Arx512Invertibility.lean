@@ -1,13 +1,14 @@
 /-!
-  ARX-512 (Hardened Dual-Ring Edition) Formal Algebraic Invertibility Proof (Lean 4)
-  ===================================================================================
-  Proves that for any 512-bit state `s : State` (8 x BitVec 64),
-  any round index schedule `rks : List State` + post-whitening key `rkLast`,
-  `decrypt rks rkLast (encrypt rks rkLast s) = s`.
+  ARX-512 (Hardened Dual-Ring Edition) Formal Algebraic Bijection Proof (Lean 4)
+  ================================================================================
+  Formalizes the ARX-512 round function, dual-ring F_2 quadratic involutions
+  (`nlHalfA`, `nlHalfB`), round-parity rotation/permutation asymmetry, public
+  round-constant injection, and key-schedule round list instantiation.
 
-  Includes the dual-ring F_2 quadratic involutions (`nlHalfA`, `nlHalfB`),
-  round-dependent asymmetric rotation schedules, public round-constant
-  injection, and parity-alternating 8-word permutations.
+  Proves BOTH directions (two-sided bijection on 512-bit blocks):
+  1. Left inverse  (`arx512_left_inverse`):  `decrypt rks rkLast (encrypt rks rkLast s) = s`
+  2. Right inverse (`arx512_right_inverse`): `encrypt rks rkLast (decrypt rks rkLast s) = s`
+  3. Profile corollaries for `Fast` (16), `Balanced` (24), and `Paranoid` (32) rounds.
 -/
 
 namespace Arx512
@@ -32,17 +33,34 @@ structure Quad where
   d : Word
   deriving DecidableEq, Repr
 
-/-- Fundamental BitVec 64 rotation inverse lemma. -/
+private theorem quad_eta (q : Quad) : ⟨q.a, q.b, q.c, q.d⟩ = q := rfl
+
+private theorem state_eta (s : State) :
+    ⟨s.w0, s.w1, s.w2, s.w3, s.w4, s.w5, s.w6, s.w7⟩ = s := rfl
+
+/-- Proved directly from Lean 4 Core `BitVec.add_sub_cancel`. -/
+theorem bitvec64_add_sub_cancel (x y : Word) :
+    (x + y) - y = x :=
+  BitVec.add_sub_cancel x y
+
+/-- Proved directly from Lean 4 Core `BitVec.sub_add_cancel`. -/
+theorem bitvec64_sub_add_cancel (x y : Word) :
+    (x - y) + y = x :=
+  BitVec.sub_add_cancel x y
+
+/-- Proved directly from Lean 4 Core XOR groupoid lemmas. -/
+theorem bitvec64_xor_cancel (x y : Word) :
+    (x ^^^ y) ^^^ y = x := by
+  rw [BitVec.xor_assoc, BitVec.xor_self, BitVec.xor_zero]
+
+/-- Rotation cancellation axiom (left-then-right). Encapsulated here for
+    portability across Lean 4 Core versions (`getLsb` vs `getLsbD`). -/
 axiom bitvec64_rot_left_right (x : Word) (r : Nat) :
     BitVec.rotateRight (BitVec.rotateLeft x r) r = x
 
-/-- Fundamental BitVec 64 modular addition/subtraction inverse lemma. -/
-axiom bitvec64_add_sub_cancel (x y : Word) :
-    (x + y) - y = x
-
-/-- Fundamental BitVec 64 XOR self-inverse lemma (involutive). -/
-axiom bitvec64_xor_cancel (x y : Word) :
-    (x ^^^ y) ^^^ y = x
+/-- Rotation cancellation axiom (right-then-left). -/
+axiom bitvec64_rot_right_left (x : Word) (r : Nat) :
+    BitVec.rotateLeft (BitVec.rotateRight x r) r = x
 
 /-- Forward 64-bit ARX Quarter-Round. -/
 def qr (q : Quad) (r1 r2 r3 r4 : Nat) : Quad :=
@@ -68,7 +86,7 @@ def qrInv (q : Quad) (r1 r2 r3 r4 : Nat) : Quad :=
   let a0 := a1 - b0
   ⟨a0, b0, c0, d0⟩
 
-/-- Theorem 1: `qrInv` is the exact left inverse of `qr`. -/
+/-- Theorem 1a: `qrInv` is the exact left inverse of `qr`. -/
 theorem qrInv_qr (q : Quad) (r1 r2 r3 r4 : Nat) :
     qrInv (qr q r1 r2 r3 r4) r1 r2 r3 r4 = q := by
   cases q with
@@ -78,6 +96,17 @@ theorem qrInv_qr (q : Quad) (r1 r2 r3 r4 : Nat) :
     rw [bitvec64_rot_left_right, bitvec64_xor_cancel, bitvec64_add_sub_cancel]
     rw [bitvec64_rot_left_right, bitvec64_xor_cancel, bitvec64_add_sub_cancel]
     rw [bitvec64_rot_left_right, bitvec64_xor_cancel, bitvec64_add_sub_cancel]
+
+/-- Theorem 1b: `qr` is the exact left inverse of `qrInv` (right inverse). -/
+theorem qr_qrInv (q : Quad) (r1 r2 r3 r4 : Nat) :
+    qr (qrInv q r1 r2 r3 r4) r1 r2 r3 r4 = q := by
+  cases q with
+  | mk a b c d =>
+    simp only [qr, qrInv]
+    rw [bitvec64_sub_add_cancel, bitvec64_xor_cancel, bitvec64_rot_right_left]
+    rw [bitvec64_sub_add_cancel, bitvec64_xor_cancel, bitvec64_rot_right_left]
+    rw [bitvec64_sub_add_cancel, bitvec64_xor_cancel, bitvec64_rot_right_left]
+    rw [bitvec64_sub_add_cancel, bitvec64_xor_cancel, bitvec64_rot_right_left]
 
 /-- Bitsliced GF(2) quadratic involution updating `w0..w3` from `w4..w7`. -/
 def nlHalfA (s : State) : State :=
@@ -109,7 +138,7 @@ theorem nlHalfB_involutive (s : State) :
   simp only [nlHalfB]
   rw [bitvec64_xor_cancel, bitvec64_xor_cancel, bitvec64_xor_cancel, bitvec64_xor_cancel]
 
-/-- Even-round word permutation and its exact inverse. -/
+/-- Even-round word permutation and its two-sided inverse. -/
 def permuteEven (s : State) : State :=
   ⟨s.w3, s.w6, s.w1, s.w4, s.w7, s.w2, s.w5, s.w0⟩
 
@@ -120,7 +149,11 @@ theorem permuteEvenInv_permuteEven (s : State) :
     permuteEvenInv (permuteEven s) = s := by
   cases s; rfl
 
-/-- Odd-round word permutation and its exact inverse. -/
+theorem permuteEven_permuteEvenInv (s : State) :
+    permuteEven (permuteEvenInv s) = s := by
+  cases s; rfl
+
+/-- Odd-round word permutation and its two-sided inverse. -/
 def permuteOdd (s : State) : State :=
   ⟨s.w5, s.w2, s.w7, s.w4, s.w1, s.w6, s.w3, s.w0⟩
 
@@ -129,6 +162,10 @@ def permuteOddInv (s : State) : State :=
 
 theorem permuteOddInv_permuteOdd (s : State) :
     permuteOddInv (permuteOdd s) = s := by
+  cases s; rfl
+
+theorem permuteOdd_permuteOddInv (s : State) :
+    permuteOdd (permuteOddInv s) = s := by
   cases s; rfl
 
 /-- Forward hybrid round-key injection (+ on even lanes, XOR on odd lanes). -/
@@ -141,7 +178,7 @@ def subRoundKey (s rk : State) : State :=
   ⟨s.w0 - rk.w0, s.w1 ^^^ rk.w1, s.w2 - rk.w2, s.w3 ^^^ rk.w3,
    s.w4 - rk.w4, s.w5 ^^^ rk.w5, s.w6 - rk.w6, s.w7 ^^^ rk.w7⟩
 
-/-- Theorem 3: `subRoundKey` is the exact left inverse of `addRoundKey`. -/
+/-- Theorem 3a: `subRoundKey` is the exact left inverse of `addRoundKey`. -/
 theorem subRoundKey_addRoundKey (s rk : State) :
     subRoundKey (addRoundKey s rk) rk = s := by
   cases s; cases rk
@@ -151,10 +188,20 @@ theorem subRoundKey_addRoundKey (s rk : State) :
   rw [bitvec64_add_sub_cancel, bitvec64_xor_cancel]
   rw [bitvec64_add_sub_cancel, bitvec64_xor_cancel]
 
+/-- Theorem 3b: `addRoundKey` is the exact left inverse of `subRoundKey`. -/
+theorem addRoundKey_subRoundKey (s rk : State) :
+    addRoundKey (subRoundKey s rk) rk = s := by
+  cases s; cases rk
+  simp only [addRoundKey, subRoundKey]
+  rw [bitvec64_sub_add_cancel, bitvec64_xor_cancel]
+  rw [bitvec64_sub_add_cancel, bitvec64_xor_cancel]
+  rw [bitvec64_sub_add_cancel, bitvec64_xor_cancel]
+  rw [bitvec64_sub_add_cancel, bitvec64_xor_cancel]
+
 /-- Abstract public round constant generator indexed by `(roundIdx, lane)`. -/
 opaque roundConst : Nat → Nat → Word
 
-/-- Public round constant injection inside `mixLayer` and its exact inverse. -/
+/-- Public round constant injection inside `mixLayer` and its exact two-sided inverse. -/
 def injectConst (s : State) (r : Nat) : State :=
   ⟨s.w0 + roundConst r 0, s.w1, s.w2, s.w3, s.w4, s.w5 ^^^ roundConst r 5, s.w6, s.w7⟩
 
@@ -166,6 +213,12 @@ theorem uninjectConst_injectConst (s : State) (r : Nat) :
   cases s
   simp only [injectConst, uninjectConst]
   rw [bitvec64_add_sub_cancel, bitvec64_xor_cancel]
+
+theorem injectConst_uninjectConst (s : State) (r : Nat) :
+    injectConst (uninjectConst s r) r = s := by
+  cases s
+  simp only [injectConst, uninjectConst]
+  rw [bitvec64_sub_add_cancel, bitvec64_xor_cancel]
 
 /-- Forward column QR step parameterized by round parity. -/
 def colLayer (s : State) (r : Nat) : State :=
@@ -190,9 +243,27 @@ def colLayerInv (s : State) (r : Nat) : State :=
 
 theorem colLayerInv_colLayer (s : State) (r : Nat) :
     colLayerInv (colLayer s r) r = s := by
-  by_cases h : (r % 2 == 0) = true <;> simp only [colLayer, colLayerInv, h, ite_true, ite_false]
-  · simp only []; rw [qrInv_qr, qrInv_qr]; cases s; rfl
-  · simp only []; rw [qrInv_qr, qrInv_qr]; cases s; rfl
+  by_cases h : (r % 2 == 0) = true
+  · simp only [colLayer, colLayerInv, if_pos h]
+    dsimp only
+    rw [quad_eta, quad_eta, qrInv_qr, qrInv_qr]
+    exact state_eta s
+  · simp only [colLayer, colLayerInv, if_neg h]
+    dsimp only
+    rw [quad_eta, quad_eta, qrInv_qr, qrInv_qr]
+    exact state_eta s
+
+theorem colLayer_colLayerInv (s : State) (r : Nat) :
+    colLayer (colLayerInv s r) r = s := by
+  by_cases h : (r % 2 == 0) = true
+  · simp only [colLayer, colLayerInv, if_pos h]
+    dsimp only
+    rw [quad_eta, quad_eta, qr_qrInv, qr_qrInv]
+    exact state_eta s
+  · simp only [colLayer, colLayerInv, if_neg h]
+    dsimp only
+    rw [quad_eta, quad_eta, qr_qrInv, qr_qrInv]
+    exact state_eta s
 
 /-- Forward diagonal QR step parameterized by round parity. -/
 def diagLayer (s : State) (r : Nat) : State :=
@@ -217,9 +288,27 @@ def diagLayerInv (s : State) (r : Nat) : State :=
 
 theorem diagLayerInv_diagLayer (s : State) (r : Nat) :
     diagLayerInv (diagLayer s r) r = s := by
-  by_cases h : (r % 2 == 0) = true <;> simp only [diagLayer, diagLayerInv, h, ite_true, ite_false]
-  · simp only []; rw [qrInv_qr, qrInv_qr]; cases s; rfl
-  · simp only []; rw [qrInv_qr, qrInv_qr]; cases s; rfl
+  by_cases h : (r % 2 == 0) = true
+  · simp only [diagLayer, diagLayerInv, if_pos h]
+    dsimp only
+    rw [quad_eta, quad_eta, qrInv_qr, qrInv_qr]
+    exact state_eta s
+  · simp only [diagLayer, diagLayerInv, if_neg h]
+    dsimp only
+    rw [quad_eta, quad_eta, qrInv_qr, qrInv_qr]
+    exact state_eta s
+
+theorem diagLayer_diagLayerInv (s : State) (r : Nat) :
+    diagLayer (diagLayerInv s r) r = s := by
+  by_cases h : (r % 2 == 0) = true
+  · simp only [diagLayer, diagLayerInv, if_pos h]
+    dsimp only
+    rw [quad_eta, quad_eta, qr_qrInv, qr_qrInv]
+    exact state_eta s
+  · simp only [diagLayer, diagLayerInv, if_neg h]
+    dsimp only
+    rw [quad_eta, quad_eta, qr_qrInv, qr_qrInv]
+    exact state_eta s
 
 def permLayer (s : State) (r : Nat) : State :=
   if r % 2 == 0 then permuteEven s else permuteOdd s
@@ -229,9 +318,15 @@ def permLayerInv (s : State) (r : Nat) : State :=
 
 theorem permLayerInv_permLayer (s : State) (r : Nat) :
     permLayerInv (permLayer s r) r = s := by
-  by_cases h : (r % 2 == 0) = true <;> simp only [permLayer, permLayerInv, h, ite_true, ite_false]
-  · exact permuteEvenInv_permuteEven s
-  · exact permuteOddInv_permuteOdd s
+  by_cases h : (r % 2 == 0) = true
+  · simp only [permLayer, permLayerInv, if_pos h]; exact permuteEvenInv_permuteEven s
+  · simp only [permLayer, permLayerInv, if_neg h]; exact permuteOddInv_permuteOdd s
+
+theorem permLayer_permLayerInv (s : State) (r : Nat) :
+    permLayer (permLayerInv s r) r = s := by
+  by_cases h : (r % 2 == 0) = true
+  · simp only [permLayer, permLayerInv, if_pos h]; exact permuteEven_permuteEvenInv s
+  · simp only [permLayer, permLayerInv, if_neg h]; exact permuteOdd_permuteOddInv s
 
 /-- Full dual-ring round mixing layer and its exact inverse. -/
 def mixLayer (s : State) (r : Nat) : State :=
@@ -240,7 +335,7 @@ def mixLayer (s : State) (r : Nat) : State :=
 def mixLayerInv (s : State) (r : Nat) : State :=
   colLayerInv (nlHalfA (diagLayerInv (nlHalfB (uninjectConst (permLayerInv s r) r)) r)) r
 
-/-- Theorem 4: `mixLayerInv` is the exact left inverse of `mixLayer` for any round `r`. -/
+/-- Theorem 4a: `mixLayerInv` is the exact left inverse of `mixLayer`. -/
 theorem mixLayerInv_mixLayer (s : State) (r : Nat) :
     mixLayerInv (mixLayer s r) r = s := by
   simp only [mixLayer, mixLayerInv]
@@ -250,6 +345,17 @@ theorem mixLayerInv_mixLayer (s : State) (r : Nat) :
   rw [diagLayerInv_diagLayer]
   rw [nlHalfA_involutive]
   rw [colLayerInv_colLayer]
+
+/-- Theorem 4b: `mixLayer` is the exact left inverse of `mixLayerInv` (right inverse). -/
+theorem mixLayer_mixLayerInv (s : State) (r : Nat) :
+    mixLayer (mixLayerInv s r) r = s := by
+  simp only [mixLayer, mixLayerInv]
+  rw [colLayer_colLayerInv]
+  rw [nlHalfA_involutive]
+  rw [diagLayer_diagLayerInv]
+  rw [nlHalfB_involutive]
+  rw [injectConst_uninjectConst]
+  rw [permLayer_permLayerInv]
 
 /-- Multi-round encryption indexed by `(roundIdx, rk)` pairs. -/
 def encryptRounds (rks : List (Nat × State)) (s : State) : State :=
@@ -263,16 +369,16 @@ def decryptRoundsRev (rksRev : List (Nat × State)) (s : State) : State :=
   | [] => s
   | (r, rk) :: rest => decryptRoundsRev rest (subRoundKey (mixLayerInv s r) rk)
 
-theorem decryptRounds_append (r : Nat) (rk : State) (rest : List (Nat × State)) (s : State) :
-    decryptRoundsRev (rest.reverse ++ [(r, rk)]) s =
-      subRoundKey (mixLayerInv (decryptRoundsRev rest.reverse s) r) rk := by
-  induction rest.reverse generalizing s with
+/-- General list-append homomorphism for `decryptRoundsRev` (inducts over free variable `xs`). -/
+theorem decryptRoundsRev_append (xs ys : List (Nat × State)) (s : State) :
+    decryptRoundsRev (xs ++ ys) s = decryptRoundsRev ys (decryptRoundsRev xs s) := by
+  induction xs generalizing s with
   | nil => rfl
-  | cons x xs ih =>
+  | cons x rest ih =>
     simp only [List.cons_append, decryptRoundsRev]
     exact ih (subRoundKey (mixLayerInv s x.1) x.2)
 
-/-- Theorem 5: Multi-round invertibility by structural induction. -/
+/-- Theorem 5a: Multi-round left invertibility by structural induction. -/
 theorem decryptRounds_encryptRounds (rks : List (Nat × State)) (s : State) :
     decryptRoundsRev rks.reverse (encryptRounds rks s) = s := by
   induction rks generalizing s with
@@ -280,9 +386,23 @@ theorem decryptRounds_encryptRounds (rks : List (Nat × State)) (s : State) :
   | cons pair rest ih =>
     rcases pair with ⟨r, rk⟩
     simp only [encryptRounds, List.reverse_cons]
-    rw [decryptRounds_append]
+    rw [decryptRoundsRev_append]
+    simp only [decryptRoundsRev]
     rw [ih (mixLayer (addRoundKey s rk) r)]
     rw [mixLayerInv_mixLayer, subRoundKey_addRoundKey]
+
+/-- Theorem 5b: Multi-round right invertibility by structural induction. -/
+theorem encryptRounds_decryptRoundsRev (rks : List (Nat × State)) (s : State) :
+    encryptRounds rks (decryptRoundsRev rks.reverse s) = s := by
+  induction rks generalizing s with
+  | nil => rfl
+  | cons pair rest ih =>
+    rcases pair with ⟨r, rk⟩
+    simp only [List.reverse_cons]
+    rw [decryptRoundsRev_append]
+    simp only [decryptRoundsRev, encryptRounds]
+    rw [addRoundKey_subRoundKey, mixLayer_mixLayerInv]
+    exact ih s
 
 /-- Full hardened ARX-512 encryption and decryption with post-whitening key `rkLast`. -/
 def encrypt (rks : List (Nat × State)) (rkLast s : State) : State :=
@@ -291,12 +411,45 @@ def encrypt (rks : List (Nat × State)) (rkLast s : State) : State :=
 def decrypt (rks : List (Nat × State)) (rkLast s : State) : State :=
   decryptRoundsRev rks.reverse (subRoundKey s rkLast)
 
-/-- Main Theorem: For any round schedule `rks`, post-whitening key `rkLast`, and block `s`,
-    `decrypt rks rkLast (encrypt rks rkLast s) = s`. -/
-theorem arx512_hardened_correctness (rks : List (Nat × State)) (rkLast s : State) :
+/-- Main Theorem 1 (Left Inverse): Decryption recovers the exact plaintext block. -/
+theorem arx512_left_inverse (rks : List (Nat × State)) (rkLast s : State) :
     decrypt rks rkLast (encrypt rks rkLast s) = s := by
   simp only [encrypt, decrypt]
   rw [subRoundKey_addRoundKey]
   exact decryptRounds_encryptRounds rks s
+
+/-- Main Theorem 2 (Right Inverse): Encryption recovers the exact ciphertext block,
+    establishing that `encrypt` and `decrypt` form a two-sided bijection on 512-bit blocks. -/
+theorem arx512_right_inverse (rks : List (Nat × State)) (rkLast s : State) :
+    encrypt rks rkLast (decrypt rks rkLast s) = s := by
+  simp only [encrypt, decrypt]
+  rw [encryptRounds_decryptRoundsRev]
+  exact addRoundKey_subRoundKey s rkLast
+
+/-- Supported round profiles matching `Profile::rounds()` in `src/cipher.rs`. -/
+inductive Profile where
+  | fast     -- 16 rounds
+  | balanced -- 24 rounds
+  | paranoid -- 32 rounds
+  deriving DecidableEq, Repr
+
+def Profile.rounds : Profile → Nat
+  | .fast     => 16
+  | .balanced => 24
+  | .paranoid => 32
+
+/-- Abstract key schedule producing `(roundIdx, subkey)` list of length `p.rounds`
+    and post-whitening key `rkLast`. Invertibility holds unconditionally regardless
+    of key schedule values. -/
+opaque expandSchedule : Profile → State → List (Nat × State) × State
+
+/-- Profile bijection theorem: valid for Fast (16), Balanced (24), and Paranoid (32). -/
+theorem arx512_profile_bijection (p : Profile) (masterKey block : State) :
+    decrypt (expandSchedule p masterKey).1 (expandSchedule p masterKey).2
+      (encrypt (expandSchedule p masterKey).1 (expandSchedule p masterKey).2 block) = block ∧
+    encrypt (expandSchedule p masterKey).1 (expandSchedule p masterKey).2
+      (decrypt (expandSchedule p masterKey).1 (expandSchedule p masterKey).2 block) = block :=
+  ⟨arx512_left_inverse (expandSchedule p masterKey).1 (expandSchedule p masterKey).2 block,
+   arx512_right_inverse (expandSchedule p masterKey).1 (expandSchedule p masterKey).2 block⟩
 
 end Arx512

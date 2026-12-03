@@ -257,17 +257,30 @@ fn test_output_bit_and_byte_uniformity() {
 
 #[test]
 fn test_constant_time_primitives_and_zeroize() {
-    let a = [0x42u8; 32];
-    let b = [0x42u8; 32];
-    let mut c = [0x42u8; 32];
-    c[31] = 0x43;
-
+    let a = [0x42u8; 64];
+    let b = [0x42u8; 64];
     assert_eq!(ct_eq(&a, &b), 1);
-    assert_eq!(ct_eq(&a, &c), 0);
     assert_eq!(ct_eq(&a, &b[..16]), 0);
+
+    // Every single byte and bit difference across the full 64-byte block must return 0
+    for byte_idx in 0..64 {
+        for bit_idx in 0..8 {
+            let mut c = a;
+            c[byte_idx] ^= 1 << bit_idx;
+            assert_eq!(
+                ct_eq(&a, &c),
+                0,
+                "ct_eq failed to detect diff at byte={}, bit={}",
+                byte_idx,
+                bit_idx
+            );
+        }
+    }
 
     assert_eq!(ct_select_u64(1, 0xAAAA, 0xBBBB), 0xAAAA);
     assert_eq!(ct_select_u64(0, 0xAAAA, 0xBBBB), 0xBBBB);
+    assert_eq!(ct_select_u64(1, u64::MAX, 0), u64::MAX);
+    assert_eq!(ct_select_u64(0, u64::MAX, 1 << 63), 1 << 63);
 
     let mut secret_bytes = [0x7Fu8; 64];
     ct_zeroize_bytes(&mut secret_bytes);
